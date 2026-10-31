@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "File integrity check",
+    "description": "Scan and repair Low integrity labels and sandbox S-1-4 grant leftovers on DSH workspaces"
+  }
+}

@@ -1,0 +1,57 @@
+{
+  "name": "@local/dsh-file-integrity-check",
+  "version": "1.2.0",
+  "description": "Scan and fix Low integrity labels, non-inherited S-1-4 sandbox ACEs, and related Everyone deny ACEs in DSH workspaces on Windows, with verification and one rollback record per workspace.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Dofang-C",
+  "homepage": "https://github.com/Dofang-C/dsh-file-integrity-check#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Dofang-C/dsh-file-integrity-check.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Dofang-C/dsh-file-integrity-check/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "windows",
+    "acl",
+    "integrity-level",
+    "security",
+    "powershell"
+  ],
+  "os": [
+    "win32"
+  ],
+  "engines": {
+    "dsh": ">=0.2.1"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "scripts/*.ps1",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": []
+    }
+  }
+}

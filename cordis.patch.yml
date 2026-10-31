@@ -1,0 +1,3 @@
+- insert:
+    - id: dsh-file-integrity-check
+      name: '@local/dsh-file-integrity-check'

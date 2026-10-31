@@ -1,0 +1,18 @@
+# Dependencies
+node_modules/
+
+# Local build/test output
+dist/
+.tmp/
+*.log
+
+# DSH ACL backups and test records
+*.acl
+*.sddl
+
+# OS noise
+Thumbs.db
+.DS_Store
+
+# Local screenshots
+screenshot*.png
