@@ -11,7 +11,9 @@
 Suggested **About** description:
 
 ```text
-Windows-only DSH plugin that scans live workspaces for Low mandatory integrity labels, non-inherited S-1-4 sandbox ACEs and related Everyone deny ACEs, repairs them after confirmation, verifies the result, and keeps one replaceable ACL rollback record per workspace.
+Windows 专用 DSH 插件：扫描并修复工作区中的 Low 完整性标签、非继承 S-1-4-* 沙箱 ACE 及同目录 Everyone 拒绝项；确认后修复并复扫校验，每个工作区保留一条可替换回滚记录。
+
+EN: Windows-only DSH plugin that repairs Low integrity labels, non-inherited S-1-4 sandbox ACEs, and co-located Everyone deny ACEs in DSH workspaces, verifies the result, and keeps one replaceable rollback record per workspace.
 ```
 
 Suggested **Topics**:
