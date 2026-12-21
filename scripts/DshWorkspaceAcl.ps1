@@ -574,12 +574,50 @@ function Invoke-Scan([string[]]$targetRoots, [bool]$deep) {
     return @($results)
 }
 
-function New-BackupDir {
-    $base = Join-Path $env:LOCALAPPDATA 'dsh-lowlabel-fix'
+function New-BackupDir([string]$Base) {
+    if (-not $Base) { $Base = Join-Path $env:LOCALAPPDATA 'dsh-lowlabel-fix' }
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-    $dir = Join-Path $base ("backup-" + $stamp)
+    $dir = Join-Path $Base ("backup-" + $stamp)
     New-Item -ItemType Directory -Path $dir -Force | Out-Null
     return $dir
+}
+
+function Invoke-Icacls([string[]]$Arguments) {
+    $prevEap = $ErrorActionPreference
+    $prevOut = $null
+    try { $prevOut = [Console]::OutputEncoding } catch { }
+    $ErrorActionPreference = 'Continue'
+    try {
+        try {
+            $oemCp = [System.Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage
+            [Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding($oemCp)
+        } catch { }
+        $global:LASTEXITCODE = 0
+        $raw = & icacls.exe @Arguments 2>&1
+        $code = $LASTEXITCODE
+        $lines = foreach ($item in @($raw)) {
+            if ($null -eq $item) { continue }
+            if ($item -is [System.Management.Automation.ErrorRecord]) { $item.ToString() }
+            else { [string]$item }
+        }
+        return [pscustomobject]@{
+            exitCode = [int]$code
+            output = (($lines -join "`n").Trim())
+        }
+    } finally {
+        if ($prevOut) {
+            try { [Console]::OutputEncoding = $prevOut } catch { }
+        }
+        $ErrorActionPreference = $prevEap
+    }
+}
+
+function Test-LabelSatisfied([string]$dir, [string]$flags) {
+    $info = Get-Inspect $dir
+    if ($info.Error) { return $false }
+    if ($flags -match 'M$') { return (-not $info.Low) }
+    if ($flags -match 'L$') { return [bool]$info.Low }
+    return $true
 }
 
 function Backup-Root([string]$root, [string]$backupDir, [int]$index, $scanResult) {
@@ -596,8 +634,11 @@ function Backup-Root([string]$root, [string]$backupDir, [int]$index, $scanResult
     $aclPath = Join-Path $backupDir ($safe + '.acl')
     $native = ConvertFrom-LongPath $root
     try {
-        $null = & icacls $native /save $aclPath /T /C /Q 2>&1
+        $saveRes = Invoke-Icacls @($native, '/save', $aclPath, '/T', '/C', '/Q')
         if (Test-Path -LiteralPath $aclPath) { $record.aclFile = $aclPath }
+        if ($saveRes.exitCode -ne 0 -and $saveRes.output) {
+            [void]$record.errors.Add($saveRes.output)
+        }
     } catch {
         [void]$record.errors.Add($_.Exception.Message)
     }
@@ -622,32 +663,46 @@ function Backup-Root([string]$root, [string]$backupDir, [int]$index, $scanResult
 
 function Set-Label([string]$dir, [string]$flags) {
     $native = ConvertFrom-LongPath $dir
-    $out = & icacls $native /setintegritylevel $flags /C /Q 2>&1
-    $text = ($out | Out-String)
-    if ($LASTEXITCODE -eq 0 -and $text -notmatch 'denied|拒绝访问') {
-        return [pscustomobject]@{ ok = $true; message = $text.Trim(); temporaryGrant = $false }
+    $r1 = Invoke-Icacls @($native, '/setintegritylevel', $flags, '/Q')
+    if ($r1.exitCode -eq 0 -and $r1.output -notmatch 'denied|拒绝访问' -and (Test-LabelSatisfied $dir $flags)) {
+        return [pscustomobject]@{ ok = $true; message = $r1.output; temporaryGrant = $false }
     }
 
     $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
     $hadUserAce = $false
+    $aclReadOk = $false
     try {
         $acl = Get-Acl -LiteralPath $native
+        $aclReadOk = $true
         foreach ($ace in $acl.Access) {
             if (-not $ace.IsInherited -and $ace.IdentityReference.Value -eq $user) { $hadUserAce = $true; break }
         }
     } catch { }
 
-    $grant = & icacls $native /grant ($user + ':(OI)(CI)(F)') /C /Q 2>&1
-    $out2 = & icacls $native /setintegritylevel $flags /C /Q 2>&1
-    $text2 = ($out2 | Out-String)
-    $ok = ($LASTEXITCODE -eq 0 -and $text2 -notmatch 'denied|拒绝访问')
-    if (-not $hadUserAce) {
-        $null = & icacls $native /remove:g $user /C /Q 2>&1
+    $grant = Invoke-Icacls @($native, '/grant', ($user + ':(OI)(CI)(F)'), '/Q')
+    if ($grant.exitCode -ne 0 -or $grant.output -match 'denied|拒绝访问') {
+        return [pscustomobject]@{
+            ok = $false
+            message = ($r1.output + ' / grant: ' + $grant.output).Trim()
+            temporaryGrant = $false
+        }
     }
+
+    $r2 = $null
+    $ok = $false
+    try {
+        $r2 = Invoke-Icacls @($native, '/setintegritylevel', $flags, '/Q')
+        $ok = ($r2.exitCode -eq 0 -and $r2.output -notmatch 'denied|拒绝访问' -and (Test-LabelSatisfied $dir $flags))
+    } finally {
+        if ($aclReadOk -and (-not $hadUserAce)) {
+            [void](Invoke-Icacls @($native, '/remove:g', $user, '/Q'))
+        }
+    }
+    $msg2 = if ($r2) { $r2.output } else { '' }
     return [pscustomobject]@{
         ok = $ok
-        message = if ($ok) { $text2.Trim() } else { ($text + ' / ' + $text2).Trim() }
-        temporaryGrant = (-not $hadUserAce)
+        message = if ($ok) { $msg2 } else { ($r1.output + ' / ' + $msg2).Trim() }
+        temporaryGrant = ($aclReadOk -and (-not $hadUserAce))
     }
 }
 
@@ -659,8 +714,7 @@ function Invoke-Fix([string[]]$targetRoots, $scanResults, [string]$backupDir) {
         backups = (New-Object System.Collections.ArrayList)
         rollbackCommand = $null
     }
-    if (-not $backupDir) { $backupDir = New-BackupDir }
-    if (-not (Test-Path -LiteralPath $backupDir)) { New-Item -ItemType Directory -Path $backupDir -Force | Out-Null }
+    $backupDir = New-BackupDir $backupDir
     Write-Stage ("备份目录: {0}" -f $backupDir)
 
     $index = 0
@@ -704,10 +758,11 @@ function Invoke-Fix([string[]]$targetRoots, $scanResults, [string]$backupDir) {
 
         Write-Stage ("复扫根目录，处理显式 Low 标签: {0}" -f $root)
         $again = Scan-Root $root $true
-        $remainingLow = @($again.hits | Where-Object { $_.low })
+        $remainingLow = @($again.hits | Where-Object { $_.low } | Sort-Object { $_.path.Length })
         foreach ($hit in $remainingLow) {
             if ($hit.path -eq $root) { continue }
-            $r = Set-Label $hit.path 'M'
+            if (-not (Get-Inspect $hit.path).Low) { continue }
+            $r = Set-Label $hit.path '(OI)(CI)M'
             if ($r.ok) { $changes.labelsFixed++ }
             else { [void]$changes.failed.Add([ordered]@{ path = $hit.path; stage = 'label'; message = $r.message }) }
         }
@@ -820,8 +875,14 @@ function Save-RollbackRecords($FixResult, [string]$Base) {
     }
 
     $old = $FixResult.backupDir
-    if ($old -and $old -ne $rollbackRoot -and (Test-Path -LiteralPath $old)) {
-        try { Remove-Item -LiteralPath $old -Recurse -Force } catch { }
+    if ($old -and (Test-Path -LiteralPath $old)) {
+        $oldFull = [System.IO.Path]::GetFullPath($old).TrimEnd('\')
+        $rbFull = [System.IO.Path]::GetFullPath($rollbackRoot).TrimEnd('\')
+        $isSameOrAncestor = $rbFull.Equals($oldFull, [System.StringComparison]::OrdinalIgnoreCase) -or
+            $rbFull.StartsWith($oldFull + '\', [System.StringComparison]::OrdinalIgnoreCase)
+        if (-not $isSameOrAncestor) {
+            try { Remove-Item -LiteralPath $old -Recurse -Force } catch { }
+        }
     }
     return @($records)
 }
@@ -885,12 +946,15 @@ function Invoke-Rollback([string]$dir) {
             if ($rc -eq 0) { $restored++ }
             else { [void]$failed.Add(@{ path = $rec.root; message = "SDDL: $err" }) }
         } elseif ($rec.aclFile -and (Test-Path -LiteralPath $rec.aclFile)) {
-            $null = & icacls $rec.root /restore $rec.aclFile /C /Q 2>&1
-            if ($LASTEXITCODE -eq 0) { $restored++ }
-            else { [void]$failed.Add(@{ path = $rec.root; message = 'icacls restore failed' }) }
+            $res = Invoke-Icacls @($rec.root, '/restore', $rec.aclFile, '/C', '/Q')
+            if ($res.exitCode -eq 0) { $restored++ }
+            else { [void]$failed.Add(@{ path = $rec.root; message = $(if ($res.output) { $res.output } else { 'icacls restore failed' }) }) }
         }
         if ($rec.label -eq 'L') {
-            $null = & icacls (ConvertFrom-LongPath $rec.root) /setintegritylevel '(OI)(CI)L' /C /Q 2>&1
+            $lbl = Set-Label $rec.root '(OI)(CI)L'
+            if (-not $lbl.ok) {
+                [void]$failed.Add(@{ path = $rec.root; message = ('label: ' + $lbl.message) })
+            }
         }
     }
     return [pscustomobject]@{ restored = $restored; failed = @($failed) }
@@ -1049,7 +1113,11 @@ switch ($Action) {
             $fixResult.backupDir = Get-RollbackRoot $BackupDir
             if (@($fixResult.records).Count -gt 0) {
                 $first = @($fixResult.records)[0]
-                $fixResult.changes.rollbackCommand = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $PSCommandPath + '" -Action rollback -Path "' + $first.root + '"'
+                if ($BackupDir) {
+                    $fixResult.changes.rollbackCommand = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $PSCommandPath + '" -Action rollback -BackupDir "' + $first.dir + '"'
+                } else {
+                    $fixResult.changes.rollbackCommand = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $PSCommandPath + '" -Action rollback -Path "' + $first.root + '"'
+                }
             }
             Write-Stage '修复完成，开始校验'
             $verifyResults = @(Invoke-Scan $targetRoots $true)
